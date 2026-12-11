@@ -1,8 +1,10 @@
+from sqlalchemy.orm import selectinload
+
 from extensions import db
 from models.order import Order
-from sqlalchemy.orm import selectinload
-from models.product import Product
 from models.orderitem import OrderItem
+from models.product import Product
+
 
 def find_order_by_id(order_id):
     return db.session.get(Order, order_id)

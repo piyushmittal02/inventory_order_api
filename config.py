@@ -15,3 +15,11 @@ class Config:
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ECHO = True
+    
+    REDIS_URL = os.getenv(
+    "REDIS_URL",
+    "redis://127.0.0.1:6380/0"
+)
+    RATE_LIMIT_ENABLED = (
+    os.getenv("RATE_LIMIT_ENABLED", "true").lower() == "true"
+)

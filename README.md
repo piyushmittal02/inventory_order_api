@@ -2,7 +2,7 @@
 
 A RESTful backend API built with Flask and SQLAlchemy for managing products, inventory, user authentication, and customer orders.
 
-The project demonstrates backend development concepts including REST APIs, JWT authentication, role-based access control, database operations, inventory management, and automated testing with Pytest.
+The project demonstrates backend development concepts including REST APIs, JWT authentication, role-based access control, database operations, inventory management, Redis-backed rate limiting, and automated testing with Pytest.
 
 ## Features
 
@@ -12,8 +12,11 @@ The project demonstrates backend development concepts including REST APIs, JWT a
 * **Inventory Management:** Track product stock and update inventory when orders are placed or cancelled.
 * **Order Management:** Create orders, retrieve order information, and manage order status.
 * **Authorization:** Restrict product-management operations and enforce order ownership checks.
+* **Rate Limiting:** Protect login and order-creation endpoints using a Redis-backed Token Bucket algorithm.
+* **Atomic Rate Limiting:** Execute token-bucket updates using Redis Lua scripts to handle concurrent requests safely.
+* **Failure Handling:** Return appropriate HTTP responses when rate limits are exceeded or Redis becomes unavailable.
 * **Database Migrations:** Manage database schema changes using Flask-Migrate and Alembic.
-* **Automated Testing:** Test API endpoints, authentication, input validation, order processing, and inventory behavior using Pytest.
+* **Automated Testing:** Test API endpoints, authentication, input validation, order processing, inventory behavior, and Redis rate-limiter functionality using Pytest.
 
 ## Technology Stack
 
@@ -24,8 +27,12 @@ The project demonstrates backend development concepts including REST APIs, JWT a
 * Flask-Migrate
 * Alembic
 * PyJWT
+* Redis
+* redis-py
+* Redis Lua scripting
 * Pytest
 * SQLite for local development by default
+* Docker for running Redis locally
 
 ## Project Structure
 
@@ -55,19 +62,29 @@ inventory_order_api/
 │   ├── __init__.py
 │   ├── product_service.py
 │   └── order_service.py
+├── rate_limiting/
+│   ├── __init__.py
+│   ├── redis_client.py
+│   ├── limiter.py
+│   ├── policies.py
+│   ├── token_bucket.py
+│   └── token_bucket.lua
 └── tests/
     ├── conftest.py
     ├── test_auth.py
     ├── test_products.py
-    └── test_orders.py
+    ├── test_orders.py
+    └── test_rate_limiter_redis.py
 ```
 
-### Architecture Overview
+## Architecture Overview
 
 * **Routes:** Handle incoming HTTP requests and return API responses.
 * **Services:** Implement business logic, including product and order operations.
 * **Repositories:** Encapsulate database-access operations.
 * **Models:** Define database entities and their relationships.
+* **Rate Limiting:** Enforce request limits using Redis and the Token Bucket algorithm.
+* **Redis Lua Script:** Perform token-bucket operations atomically.
 * **Migrations:** Track database schema changes.
 * **Tests:** Verify expected API behavior and help prevent regressions.
 
@@ -97,82 +114,28 @@ python -m pip install -r requirements.txt
 
 ### 4. Configure the environment
 
-Review `config.py` and provide any required environment variables in a local `.env` file.
+Create a local `.env` file in the project root.
 
-The application uses SQLite by default when `DATABASE_URL` is not set. A different database can be configured through the application's database settings.
+Example:
 
-Keep secret keys and other sensitive configuration out of version control. The `.env` file is excluded by `.gitignore`.
+```env
+JWT_SECRET_KEY=your_secure_secret_key
+DATABASE_URL=sqlite:///app.db
+REDIS_URL=redis://127.0.0.1:6380/0
+RATE_LIMIT_ENABLED=true
+```
 
-### 5. Apply database migrations
+The application uses SQLite by default when `DATABASE_URL` is not set.
 
-With the environment configured, run:
+Keep secret keys and other sensitive configuration out of version control. The `.env` file should remain excluded by `.gitignore`.
+
+### 5. Start Redis
+
+The rate limiter requires a running Redis server.
+
+Docker can be used to run Redis locally.
+
+Create the Redis container:
 
 ```powershell
-flask --app app db upgrade
-```
-
-### 6. Run the application
-
-```powershell
-python app.py
-```
-
-The development server will display its local address in the terminal.
-
-## API Endpoints
-
-The following endpoints are provided by the application:
-
-| Method | Endpoint                 | Purpose                                  |
-| ------ | ------------------------ | ---------------------------------------- |
-| POST   | `/register`              | Register a user                          |
-| POST   | `/login`                 | Authenticate a user and obtain a JWT     |
-| GET    | `/products`              | Retrieve products                        |
-| GET    | `/products/<product_id>` | Retrieve a specific product              |
-| POST   | `/products`              | Create a product                         |
-| PATCH  | `/products/<product_id>` | Update a product                         |
-| DELETE | `/products/<product_id>` | Delete a product                         |
-| POST   | `/orders`                | Create an order                          |
-| GET    | `/orders`                | Retrieve the authenticated user's orders |
-| GET    | `/orders/<order_id>`     | Retrieve a specific order                |
-| PATCH  | `/orders/<order_id>`     | Update order status                      |
-
-Protected endpoints require a valid JWT in the authorization header:
-
-```http
-Authorization: Bearer <your_jwt_token>
-```
-
-Product-management permissions and order ownership are checked by the API. The exact response codes depend on the outcome of each request.
-
-## Running Tests
-
-Run the complete test suite from the project root:
-
-```powershell
-python -m pytest -v --tb=short
-```
-
-The tests cover authentication, product operations, input validation, order creation, authorization, stock adjustments, order cancellation, and other important business rules.
-
-The test fixture uses an in-memory SQLite database to isolate test data from the normal development database.
-
-## Key Backend Concepts
-
-This project provides practical experience with:
-
-* RESTful API design and HTTP status codes
-* Authentication versus authorization
-* JWT-based authentication
-* Password hashing and credential validation
-* Role-based access control
-* SQLAlchemy ORM and database models
-* Repository and service-layer separation
-* Database migrations
-* Input validation and error handling
-* Order processing and inventory consistency
-* Automated testing with Pytest
-
-## Repository
-
-GitHub: https://github.com/piyushmittal02/inventory_order_api
+docker

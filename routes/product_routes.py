@@ -1,9 +1,14 @@
-from flask import request, jsonify
-from flask import Blueprint
-from services.product_service import create_products, get_all_products,get_product_by_id,delete_product
-from services.product_service import update_product as update_product_service
-from services.product_service import delete_product as delete_product_service
+from flask import Blueprint, jsonify, request
+
 from routes.auth_routes import verify_token
+from services.product_service import (
+    create_products,
+    get_all_products,
+    get_product_by_id,
+)
+from services.product_service import delete_product as delete_product_service
+from services.product_service import update_product as update_product_service
+
 
 def register_product_routes(app, db, Product):
     product_bp = Blueprint("products", __name__)

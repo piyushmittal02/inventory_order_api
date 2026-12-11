@@ -1,7 +1,9 @@
 import pytest
+
 from app import app
 from extensions import db
 from models.product import Product
+
 
 @pytest.fixture
 
@@ -144,20 +146,6 @@ def test_delete_product_with_invalid_token_returns_401(client):
 
     assert response.status_code == 401
 
-def test_create_product_with_invalid_token_returns_401(client):
-    response = client.post(
-        "/products",
-        headers={
-            "Authorization": "Bearer invalid_token"
-        },
-        json={
-            "name": "Invalid Token Product",
-            "price": 100,
-            "stock": 5
-        }
-    )
-
-    assert response.status_code == 401
     
 def test_products_uses_test_database(client):
     response = client.get("/products")

@@ -1,5 +1,7 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from extensions import db
+
 
 class Product(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -23,6 +25,6 @@ class Product(db.Model):
     created_at = db.Column(
         db.DateTime,
         nullable=False,
-        default=lambda: datetime.now(timezone.utc)
+        default=lambda: datetime.now(UTC)
     )
     order_items = db.relationship("OrderItem", back_populates="product")

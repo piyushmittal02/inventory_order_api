@@ -1,11 +1,13 @@
-from extensions import db
 from models.product import Product
-from repositories.product_repository import save_product
-from repositories.product_repository import find_all_products
-from repositories.product_repository import find_product_by_id
-from repositories.product_repository import save_product_changes
-from repositories.product_repository import remove_product
-from repositories.product_repository import product_has_order_items
+from repositories.product_repository import (
+    find_all_products,
+    find_product_by_id,
+    product_has_order_items,
+    remove_product,
+    save_product,
+    save_product_changes,
+)
+
 
 def create_products(name, price, stock):
     product = Product(

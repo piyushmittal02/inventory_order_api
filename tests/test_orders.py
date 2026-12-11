@@ -1,6 +1,8 @@
+from decimal import Decimal
+from redis.exceptions import RedisError
 from extensions import db
 from models.product import Product
-from decimal import Decimal
+
 
 def test_create_order_without_token_returns_401(client):
     response = client.post(
@@ -1440,3 +1442,164 @@ def test_cancel_order_with_invalid_token_returns_401(client):
 
     product = client.get("/products/1").get_json()["product"]
     assert product["stock"] == 9
+    
+    
+def get_rate_limit_test_token(client, username):
+
+    client.post(
+        "/register",
+        json={
+            "username": username,
+            "password": "TestPassword123!"
+        }
+    )
+
+    login_response = client.post(
+        "/login",
+        json={
+            "username": username,
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert login_response.status_code == 200
+
+    return login_response.get_json()["token"]
+
+
+def test_create_order_rate_limit_allows_request(client, monkeypatch):
+
+    token = get_rate_limit_test_token(
+        client,
+        "pytest_rate_allowed"
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    calls = []
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        calls.append((policy_name, identity))
+
+        return {
+            "allowed": True,
+            "remaining_tokens": 9,
+            "retry_after_ms": 0
+        }
+
+    monkeypatch.setattr(
+        "routes.order_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/orders",
+        headers={
+            "Authorization": f"Bearer {token}"
+        },
+        json={
+            "items": [
+                {
+                    "product_id": 1,
+                    "quantity": 1
+                }
+            ]
+        }
+    )
+
+    assert response.status_code == 201
+
+    assert len(calls) == 1
+    assert calls[0][0] == "create_order"
+    assert calls[0][1].isdigit()
+    
+
+def test_create_order_rate_limit_exceeded(client, monkeypatch):
+
+    token = get_rate_limit_test_token(
+        client,
+        "pytest_rate_blocked"
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        return {
+            "allowed": False,
+            "remaining_tokens": 0,
+            "retry_after_ms": 5500
+        }
+
+    monkeypatch.setattr(
+        "routes.order_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/orders",
+        headers={
+            "Authorization": f"Bearer {token}"
+        },
+        json={}
+    )
+
+    assert response.status_code == 429
+
+    assert response.get_json()["error"] == "rate_limit_exceeded"
+
+    assert response.get_json()["retry_after"] == 6
+
+    assert response.headers["Retry-After"] == "6"
+    
+def test_create_order_redis_failure_returns_503(client, monkeypatch):
+
+    token = get_rate_limit_test_token(
+        client,
+        "pytest_rate_redis_error"
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        raise RedisError("Redis unavailable")
+
+    monkeypatch.setattr(
+        "routes.order_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/orders",
+        headers={
+            "Authorization": f"Bearer {token}"
+        },
+        json={
+            "items": [
+                {
+                    "product_id": 1,
+                    "quantity": 1
+                }
+            ]
+        }
+    )
+
+    assert response.status_code == 503
+
+    assert response.get_json()["error"] == (
+        "Rate limiter temporarily unavailable"
+    )

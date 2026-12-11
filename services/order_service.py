@@ -1,18 +1,14 @@
-from sqlalchemy.orm import selectinload
-from extensions import db
-from models.order import Order
-from models.orderitem import OrderItem
-from models.product import Product
-from repositories.order_repository import find_order_by_id
-from repositories.order_repository import find_orders
-from repositories.order_repository import find_joined_order_rows
-from repositories.order_repository import find_left_joined_order_rows
-from repositories.order_repository import save_order_transaction
-from repositories.product_repository import find_product_by_id
 from repositories.order_repository import (
     commit_order_changes,
-    rollback_order_changes
+    find_joined_order_rows,
+    find_left_joined_order_rows,
+    find_order_by_id,
+    find_orders,
+    rollback_order_changes,
+    save_order_transaction,
 )
+from repositories.product_repository import find_product_by_id
+
 
 def calculate_total(products):
     total_amount = 0
@@ -40,8 +36,8 @@ def save_order(user_id, products, total_amount):
             user_id, products, total_amount
         )
 
-    except Exception:
-        return None
+    except Exception as e:
+        return None, "Failed to save order"
 
 def get_order_products(items):
     products = []
@@ -109,7 +105,7 @@ def change_order_status(order, user_id, role, new_status):
 
         commit_order_changes()
 
-    except Exception:
+    except Exception as e:
         rollback_order_changes()
         return "Failed to update order", 500
 

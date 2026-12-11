@@ -1,6 +1,7 @@
 from extensions import db
-from models.product import Product
 from models.orderitem import OrderItem
+from models.product import Product
+
 
 def save_product(product):
     try:

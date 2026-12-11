@@ -1,21 +1,21 @@
-from flask import request, jsonify, Blueprint
-from sqlalchemy.orm import selectinload
-from extensions import db
-from models.product import Product
+from flask import Blueprint, jsonify, request
+import math
+from redis.exceptions import RedisError
+from rate_limiting.limiter import check_rate_limit
 from models.order import Order
-from models.orderitem import OrderItem
 from routes.auth_routes import verify_token
 from services.order_service import (
     calculate_total,
-    check_stock,
-    save_order,
-    get_order_products,
     change_order_status,
-    get_order_by_id,
-    list_orders,
+    check_stock,
     get_joined_order_rows,
-    get_left_joined_order_rows
+    get_left_joined_order_rows,
+    get_order_by_id,
+    get_order_products,
+    list_orders,
+    save_order,
 )
+
 
 def register_order_routes(app):
     order_bp = Blueprint("orders", __name__)
@@ -31,9 +31,43 @@ def register_order_routes(app):
 
         user_id = payload["user_id"]
 
+        # Rate limiting for order creation
+        if app.config.get("RATE_LIMIT_ENABLED", True):
+
+            try:
+                result = check_rate_limit(
+                    policy_name="create_order",
+                    identity=str(user_id)
+                )
+
+            except RedisError:
+                app.logger.exception(
+                    "Redis rate limiter unavailable during order creation"
+                )
+
+                return jsonify({
+                    "error": "Rate limiter temporarily unavailable"
+                }), 503
+
+            if not result["allowed"]:
+
+                retry_after = max(
+                    1,
+                    math.ceil(result["retry_after_ms"] / 1000)
+                )
+
+                response = jsonify({
+                    "error": "rate_limit_exceeded",
+                    "message": "Too many order creation requests. Try again later.",
+                    "retry_after": retry_after
+                })
+
+                response.headers["Retry-After"] = str(retry_after)
+
+                return response, 429
+
         # Request Validation
         data = request.get_json()
-
         if not data:
             return jsonify({
                 "error": "Request body is required"

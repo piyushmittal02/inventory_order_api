@@ -18,8 +18,25 @@ def create_products(name, price, stock):
 
     return save_product(product)
       
-def get_all_products():
-    return find_all_products()
+def get_all_products(
+    page=1,
+    per_page=10,
+    search=None,
+    min_price=None,
+    max_price=None,
+    sort_by="id",
+    sort_order="asc"
+):
+
+    return find_all_products(
+        page=page,
+        per_page=per_page,
+        search=search,
+        min_price=min_price,
+        max_price=max_price,
+        sort_by=sort_by,
+        sort_order=sort_order
+    )
 
 def get_product_by_id(product_id):
     return find_product_by_id(product_id)

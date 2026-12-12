@@ -1,4 +1,3 @@
-
 import math
 from datetime import UTC, datetime, timedelta
 
@@ -71,6 +70,44 @@ def register_auth(app, db, User):
     @auth_bp.post("/register")
     def register():
 
+        # Rate limiting for user registration
+        if app.config.get("RATE_LIMIT_ENABLED", True):
+
+            client_ip = request.remote_addr or "unknown"
+
+            try:
+                result = check_rate_limit(
+                    policy_name="register",
+                    identity=client_ip
+                )
+
+            except RedisError:
+                app.logger.exception(
+                    "Redis rate limiter unavailable during registration"
+                )
+
+                return jsonify({
+                    "error": "Rate limiter temporarily unavailable"
+                }), 503
+
+            if not result["allowed"]:
+
+                retry_after = max(
+                    1,
+                    math.ceil(result["retry_after_ms"] / 1000)
+                )
+
+                response = jsonify({
+                    "error": "rate_limit_exceeded",
+                    "message": "Too many registration attempts. Try again later.",
+                    "retry_after": retry_after
+                })
+
+                response.headers["Retry-After"] = str(retry_after)
+
+                return response, 429
+
+        # Validate request body
         data = request.get_json()
 
         if not isinstance(data, dict):
@@ -103,6 +140,7 @@ def register_auth(app, db, User):
         username = data["username"]
         password = data["password"]
 
+        # Check existing user
         existing_user = User.query.filter_by(
             username=username
         ).first()
@@ -112,6 +150,7 @@ def register_auth(app, db, User):
                 "error": "Username already exists"
             }), 409
 
+        # Hash password
         password_hash = generate_password_hash(password)
 
         user = User(
@@ -130,7 +169,7 @@ def register_auth(app, db, User):
     @auth_bp.post("/login")
     def login():
 
-        # Rate limiting
+        # IP-based rate limiting
         if app.config.get("RATE_LIMIT_ENABLED", True):
 
             client_ip = request.remote_addr or "unknown"
@@ -199,6 +238,45 @@ def register_auth(app, db, User):
 
         username = data["username"]
         password = data["password"]
+
+        # Account-based rate limiting
+        if app.config.get("RATE_LIMIT_ENABLED", True):
+
+            account_identity = username.strip().casefold()
+
+            try:
+                account_result = check_rate_limit(
+                    policy_name="login_account",
+                    identity=account_identity
+                )
+
+            except RedisError:
+                app.logger.exception(
+                    "Redis rate limiter unavailable during account login check"
+                )
+
+                return jsonify({
+                    "error": "Rate limiter temporarily unavailable"
+                }), 503
+
+            if not account_result["allowed"]:
+
+                retry_after = max(
+                    1,
+                    math.ceil(
+                        account_result["retry_after_ms"] / 1000
+                    )
+                )
+
+                response = jsonify({
+                    "error": "rate_limit_exceeded",
+                    "message": "Too many login attempts for this account. Try again later.",
+                    "retry_after": retry_after
+                })
+
+                response.headers["Retry-After"] = str(retry_after)
+
+                return response, 429
 
         # Find user
         user = User.query.filter_by(

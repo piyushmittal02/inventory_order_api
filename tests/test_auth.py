@@ -1,3 +1,5 @@
+from redis.exceptions import RedisError
+
 def test_register_user_returns_201(client):
     response = client.post(
         "/register",
@@ -265,3 +267,209 @@ def test_login_with_non_string_username_returns_400(client):
     )
 
     assert response.status_code == 400
+    
+def test_register_rate_limit_allows_request(client, monkeypatch):
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    calls = []
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        calls.append((policy_name, identity))
+
+        return {
+            "allowed": True,
+            "remaining_tokens": 2,
+            "retry_after_ms": 0
+        }
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/register",
+        json={
+            "username": "pytest_rate_allowed",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert response.status_code == 201
+
+    assert len(calls) == 1
+    assert calls[0][0] == "register"
+    assert calls[0][1]
+
+def test_register_rate_limit_exceeded(client, monkeypatch):
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        return {
+            "allowed": False,
+            "remaining_tokens": 0,
+            "retry_after_ms": 15000
+        }
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/register",
+        json={
+            "username": "pytest_rate_blocked",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert response.status_code == 429
+
+    data = response.get_json()
+
+    assert data["error"] == "rate_limit_exceeded"
+    assert data["retry_after"] == 15
+    assert response.headers["Retry-After"] == "15"
+    
+def test_register_redis_failure_returns_503(client, monkeypatch):
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        raise RedisError("Redis unavailable")
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/register",
+        json={
+            "username": "pytest_redis_failure",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert response.status_code == 503
+
+    assert response.get_json()["error"] == (
+        "Rate limiter temporarily unavailable"
+    )
+    
+def test_login_account_rate_limit_allows_request(client, monkeypatch):
+
+    # Register a user while rate limiting is disabled
+    client.post(
+        "/register",
+        json={
+            "username": "pytest_account_allowed",
+            "password": "TestPassword123!"
+        }
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    calls = []
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        calls.append((policy_name, identity))
+
+        return {
+            "allowed": True,
+            "remaining_tokens": 5,
+            "retry_after_ms": 0
+        }
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/login",
+        json={
+            "username": "pytest_account_allowed",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert response.status_code == 200
+
+    assert calls[0][0] == "login"
+    assert calls[1][0] == "login_account"
+
+    assert calls[1][1] == "pytest_account_allowed"
+
+def test_login_account_redis_failure_returns_503(
+    client,
+    monkeypatch
+):
+
+    client.post(
+        "/register",
+        json={
+            "username": "pytest_account_redis_error",
+            "password": "TestPassword123!"
+        }
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    def fake_check_rate_limit(policy_name, identity):
+
+        if policy_name == "login":
+            return {
+                "allowed": True,
+                "remaining_tokens": 4,
+                "retry_after_ms": 0
+            }
+
+        if policy_name == "login_account":
+            raise RedisError("Redis unavailable")
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        fake_check_rate_limit
+    )
+
+    response = client.post(
+        "/login",
+        json={
+            "username": "pytest_account_redis_error",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert response.status_code == 503
+
+    assert response.get_json()["error"] == (
+        "Rate limiter temporarily unavailable"
+    )

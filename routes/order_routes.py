@@ -15,6 +15,7 @@ from services.order_service import (
     list_orders,
     save_order,
 )
+from errors import InsufficientStockError
 
 
 def register_order_routes(app):
@@ -68,6 +69,7 @@ def register_order_routes(app):
 
         # Request Validation
         data = request.get_json()
+
         if not data:
             return jsonify({
                 "error": "Request body is required"
@@ -124,28 +126,47 @@ def register_order_routes(app):
         products, product_error = get_order_products(data["items"])
 
         if product_error:
-          return jsonify(product_error), 404
+            return jsonify(product_error), 404
 
-        # Check Stock
+        # Initial Stock Check
         stock_check = check_stock(products)
+
         if stock_check:
             return jsonify({
                 "error": "Insufficient stock",
                 **stock_check
             }), 409
-           
 
         # Calculate Total
         total_amount = calculate_total(products)
 
-        # Create Order + OrderItems + Reduce Inventory
-        order = save_order(user_id, products, total_amount)
+        # Create Order + OrderItems + Atomically Reduce Inventory
+        try:
 
-        if order is None:
-         return jsonify({
-        "error": "Failed to create order"
-         }), 500
+            order = save_order(
+                user_id,
+                products,
+                total_amount
+            )
 
+        except InsufficientStockError as error:
+
+            return jsonify({
+                "error": "Insufficient stock",
+                **error.details
+            }), 409
+
+        except Exception:
+
+            app.logger.exception(
+                "Failed to create order"
+            )
+
+            return jsonify({
+                "error": "Failed to create order"
+            }), 500
+
+        # Successful Response
         return jsonify({
             "message": "Order created successfully",
             "order": {

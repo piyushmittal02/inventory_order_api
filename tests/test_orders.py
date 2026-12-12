@@ -2,7 +2,10 @@ from decimal import Decimal
 from redis.exceptions import RedisError
 from extensions import db
 from models.product import Product
+from sqlalchemy import update
 
+from models.order import Order
+from services.order_service import save_order as original_save_order
 
 def test_create_order_without_token_returns_401(client):
     response = client.post(
@@ -1602,4 +1605,101 @@ def test_create_order_redis_failure_returns_503(client, monkeypatch):
 
     assert response.get_json()["error"] == (
         "Rate limiter temporarily unavailable"
+    )   
+def test_order_fails_when_stock_changes_after_initial_check(
+    client,
+    monkeypatch
+):
+    # Register a customer
+    client.post(
+        "/register",
+        json={
+            "username": "pytest_atomic_stock",
+            "password": "TestPassword123!"
+        }
     )
+
+    # Log in
+    login_response = client.post(
+        "/login",
+        json={
+            "username": "pytest_atomic_stock",
+            "password": "TestPassword123!"
+        }
+    )
+
+    assert login_response.status_code == 200
+
+    token = login_response.get_json()["token"]
+
+    # Initial stock is 10
+    product = db.session.get(Product, 1)
+    assert product.stock == 10
+
+    # Simulate another transaction reserving 9 units
+    # after our initial stock check.
+    def competing_stock_reservation(
+        user_id,
+        products,
+        total_amount
+    ):
+
+        product_id = products[0][0].id
+
+        db.session.execute(
+            update(Product)
+            .where(Product.id == product_id)
+            .values(stock=1)
+            .execution_options(
+                synchronize_session=False
+            )
+        )
+
+        db.session.commit()
+
+        # Execute the actual atomic order transaction
+        return original_save_order(
+            user_id,
+            products,
+            total_amount
+        )
+
+    monkeypatch.setattr(
+        "routes.order_routes.save_order",
+        competing_stock_reservation
+    )
+
+    # Attempt to order 2 units.
+    # The initial stock check sees 10 units,
+    # but the database now contains only 1.
+    response = client.post(
+        "/orders",
+        headers={
+            "Authorization": f"Bearer {token}"
+        },
+        json={
+            "items": [
+                {
+                    "product_id": 1,
+                    "quantity": 2
+                }
+            ]
+        }
+    )
+
+    # Atomic stock reservation must reject the order
+    assert response.status_code == 409
+
+    data = response.get_json()
+
+    assert data["error"] == "Insufficient stock"
+    assert data["available"] == 1
+    assert data["requested"] == 2
+
+    # Database stock must remain unchanged
+    product = db.session.get(Product, 1)
+
+    assert product.stock == 1
+
+    # No order should have been created
+    assert Order.query.count() == 0

@@ -9,24 +9,32 @@ from rate_limiting.limiter import (
     check_rate_limit,
     generate_bucket_key
 )
+from redis.exceptions import RedisError
+
 @pytest.fixture
-def redis_test_key():
+def redis_test_client():
 
     with app.app_context():
 
         client = get_redis_client()
 
-        # Verify that Redis is reachable
-        client.ping()
+        try:
+            client.ping()
 
-        # Generate a unique key for this test
-        key = f"test:rate_limit:{uuid4().hex}"
+        except RedisError as error:
+            pytest.skip(
+                f"Redis is unavailable: {error}"
+            )
 
-        yield key
+        yield client
+@pytest.fixture
+def redis_test_key(redis_test_client):
 
-        # Delete only this test's Redis key
-        client.delete(key)
+    key = f"test:rate_limit:{uuid4().hex}"
 
+    yield key
+
+    redis_test_client.delete(key)
 
 def test_token_bucket_starts_full_and_rejects_excess_requests(
     redis_test_key
@@ -185,8 +193,7 @@ def test_token_bucket_handles_concurrent_requests(redis_test_key):
     assert allowed_count == 5
     assert rejected_count == 15
     
-def test_different_users_have_independent_buckets():
-
+def test_different_users_have_independent_buckets(redis_test_client):
     identity_a = f"user-a-{uuid4().hex}"
     identity_b = f"user-b-{uuid4().hex}"
 
@@ -195,8 +202,7 @@ def test_different_users_have_independent_buckets():
 
     with app.app_context():
 
-        client = get_redis_client()
-
+        client = redis_test_client
         try:
             # User A consumes all 5 tokens
             for _ in range(5):

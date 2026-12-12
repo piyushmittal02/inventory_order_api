@@ -31,14 +31,12 @@ def check_stock(products):
     return None
   
 def save_order(user_id, products, total_amount):
-    try:
-        return save_order_transaction(
-            user_id, products, total_amount
-        )
 
-    except Exception as e:
-        return None, "Failed to save order"
-
+    return save_order_transaction(
+        user_id,
+        products,
+        total_amount
+    )  
 def get_order_products(items):
     products = []
 

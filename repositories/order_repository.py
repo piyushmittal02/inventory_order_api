@@ -5,6 +5,9 @@ from models.order import Order
 from models.orderitem import OrderItem
 from models.product import Product
 
+from sqlalchemy import select, update
+
+from errors import InsufficientStockError
 
 def find_order_by_id(order_id):
     return db.session.get(Order, order_id)
@@ -68,7 +71,47 @@ def find_left_joined_order_rows(user_id):
     )
     
 def save_order_transaction(user_id, products, total_amount):
+
     try:
+
+        # Atomically reserve product stock
+        for product, quantity in products:
+
+            result = db.session.execute(
+                update(Product)
+                .where(
+                    Product.id == product.id,
+                    Product.stock >= quantity
+                )
+                .values(
+                    stock=Product.stock - quantity
+                )
+                .execution_options(
+                    synchronize_session=False
+                )
+            )
+
+            # Check whether stock was successfully reserved
+            if result.rowcount != 1:
+
+                available_stock = db.session.scalar(
+                    select(Product.stock).where(
+                        Product.id == product.id
+                    )
+                )
+
+                raise InsufficientStockError(
+                    product_id=product.id,
+                    product_name=product.name,
+                    requested=quantity,
+                    available=(
+                        available_stock
+                        if available_stock is not None
+                        else 0
+                    )
+                )
+
+        # Create order
         order = Order(
             user_id=user_id,
             total_amount=total_amount
@@ -76,19 +119,21 @@ def save_order_transaction(user_id, products, total_amount):
 
         db.session.add(order)
 
+        # Create order items
         for product, quantity in products:
+
             order_item = OrderItem(
                 order=order,
                 product_id=product.id,
                 quantity=quantity,
                 price=product.price
             )
+
             db.session.add(order_item)
 
-        for product, quantity in products:
-            product.stock -= quantity
-
+        # Commit stock deductions and order together
         db.session.commit()
+
         return order
 
     except Exception:

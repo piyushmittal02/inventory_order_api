@@ -377,7 +377,7 @@ def test_register_redis_failure_returns_503(client, monkeypatch):
     
 def test_login_account_rate_limit_allows_request(client, monkeypatch):
 
-    # Register a user while rate limiting is disabled
+    # Register user while rate limiting is disabled
     client.post(
         "/register",
         json={
@@ -394,9 +394,10 @@ def test_login_account_rate_limit_allows_request(client, monkeypatch):
 
     calls = []
 
+    # Mock IP-based rate limiter
     def fake_check_rate_limit(policy_name, identity):
 
-        calls.append((policy_name, identity))
+        calls.append(policy_name)
 
         return {
             "allowed": True,
@@ -404,9 +405,40 @@ def test_login_account_rate_limit_allows_request(client, monkeypatch):
             "retry_after_ms": 0
         }
 
+    # Mock account + IP failure check
+    def fake_check_login_failures(
+        scope,
+        identity,
+        window_ms,
+        limit
+    ):
+        return {
+            "blocked": False,
+            "count": 0,
+            "retry_after_ms": 0
+        }
+
+    # Mock clearing failures after successful login
+    def fake_clear_login_failures(scope, identity):
+        return {
+            "blocked": False,
+            "count": 0,
+            "retry_after_ms": 0
+        }
+
     monkeypatch.setattr(
         "routes.auth_routes.check_rate_limit",
         fake_check_rate_limit
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_login_failures",
+        fake_check_login_failures
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.clear_login_failures",
+        fake_clear_login_failures
     )
 
     response = client.post(
@@ -419,16 +451,14 @@ def test_login_account_rate_limit_allows_request(client, monkeypatch):
 
     assert response.status_code == 200
 
-    assert calls[0][0] == "login"
-    assert calls[1][0] == "login_account"
-
-    assert calls[1][1] == "pytest_account_allowed"
+    assert "login" in calls
 
 def test_login_account_redis_failure_returns_503(
     client,
     monkeypatch
 ):
 
+    # Register user
     client.post(
         "/register",
         json={
@@ -443,21 +473,31 @@ def test_login_account_redis_failure_returns_503(
         True
     )
 
+    # Allow IP-based rate limiting
     def fake_check_rate_limit(policy_name, identity):
+        return {
+            "allowed": True,
+            "remaining_tokens": 5,
+            "retry_after_ms": 0
+        }
 
-        if policy_name == "login":
-            return {
-                "allowed": True,
-                "remaining_tokens": 4,
-                "retry_after_ms": 0
-            }
-
-        if policy_name == "login_account":
-            raise RedisError("Redis unavailable")
+    # Simulate Redis failure during account failure check
+    def fake_check_login_failures(
+        scope,
+        identity,
+        window_ms,
+        limit
+    ):
+        raise RedisError("Redis unavailable")
 
     monkeypatch.setattr(
         "routes.auth_routes.check_rate_limit",
         fake_check_rate_limit
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_login_failures",
+        fake_check_login_failures
     )
 
     response = client.post(
@@ -472,4 +512,266 @@ def test_login_account_redis_failure_returns_503(
 
     assert response.get_json()["error"] == (
         "Rate limiter temporarily unavailable"
+    )
+
+def mock_login_protection(
+    monkeypatch,
+    known_ips=None,
+    initial_failures=None,
+    initial_global_count=0
+):
+    failures = initial_failures or {}
+    known_ips = known_ips or set()
+
+    monitoring = {
+        "global_count": initial_global_count
+    }
+
+    def allow_ip(policy_name, identity):
+        return {
+            "allowed": True,
+            "remaining_tokens": 5,
+            "retry_after_ms": 0
+        }
+
+    def check_failures(scope, identity, window_ms, limit):
+        count = failures.get((scope, identity), 0)
+
+        return {
+            "blocked": count >= limit,
+            "count": count,
+            "retry_after_ms": 60000 if count >= limit else 0
+        }
+
+    def record_failure(scope, identity, window_ms, limit):
+        key = (scope, identity)
+        failures[key] = failures.get(key, 0) + 1
+
+    def record_monitoring(
+        account_identity,
+        account_window_ms,
+        global_window_ms
+    ):
+        key = ("account", account_identity)
+
+        failures[key] = failures.get(key, 0) + 1
+        monitoring["global_count"] += 1
+
+        return {
+            "account_count": failures[key],
+            "global_count": monitoring["global_count"]
+        }
+
+    def clear_failures(scope, identity):
+        failures[(scope, identity)] = 0
+
+    def is_known(account_identity, ip_address, ttl_ms):
+        return (account_identity, ip_address) in known_ips
+
+    def mark_known(account_identity, ip_address, ttl_ms):
+        known_ips.add((account_identity, ip_address))
+        return True
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_rate_limit",
+        allow_ip
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_login_failures",
+        check_failures
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.record_login_failure",
+        record_failure
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.record_login_monitoring",
+        record_monitoring
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.clear_login_failures",
+        clear_failures
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.is_known_ip",
+        is_known
+    )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.mark_known_ip",
+        mark_known
+    )
+
+    return failures, monitoring
+
+
+def test_account_ip_failure_limit_blocks_only_that_ip(
+    client,
+    monkeypatch
+):
+    client.post(
+        "/register",
+        json={
+            "username": "pytest_layer2",
+            "password": "TestPassword123!"
+        }
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    mock_login_protection(monkeypatch)
+
+    # Five failed attempts from IP A
+    for _ in range(5):
+        response = client.post(
+            "/login",
+            json={
+                "username": "pytest_layer2",
+                "password": "WrongPassword123!"
+            },
+            environ_overrides={
+                "REMOTE_ADDR": "192.0.2.10"
+            }
+        )
+
+        assert response.status_code == 401
+
+    # Sixth attempt from IP A is blocked
+    response = client.post(
+        "/login",
+        json={
+            "username": "pytest_layer2",
+            "password": "WrongPassword123!"
+        },
+        environ_overrides={
+            "REMOTE_ADDR": "192.0.2.10"
+        }
+    )
+
+    assert response.status_code == 429
+
+    # IP B can still log in
+    response = client.post(
+        "/login",
+        json={
+            "username": "pytest_layer2",
+            "password": "TestPassword123!"
+        },
+        environ_overrides={
+            "REMOTE_ADDR": "192.0.2.20"
+        }
+    )
+
+    assert response.status_code == 200
+
+def test_account_wide_limit_allows_known_ip_blocks_unknown_ip(
+    client,
+    monkeypatch
+):
+    username = "pytest_layer3"
+    known_ip = "192.0.2.30"
+
+    client.post(
+        "/register",
+        json={
+            "username": username,
+            "password": "TestPassword123!"
+        }
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    initial_failures = {
+        ("account", username): 20
+    }
+
+    known_ips = {
+        (username, known_ip)
+    }
+
+    mock_login_protection(
+        monkeypatch,
+        known_ips=known_ips,
+        initial_failures=initial_failures
+    )
+
+    # Unknown IP should be blocked
+    response = client.post(
+        "/login",
+        json={
+            "username": username,
+            "password": "TestPassword123!"
+        },
+        environ_overrides={
+            "REMOTE_ADDR": "192.0.2.40"
+        }
+    )
+
+    assert response.status_code == 429
+
+    # Previously successful IP should be allowed
+    response = client.post(
+        "/login",
+        json={
+            "username": username,
+            "password": "TestPassword123!"
+        },
+        environ_overrides={
+            "REMOTE_ADDR": known_ip
+        }
+    )
+
+    assert response.status_code == 200
+
+def test_global_monitoring_logs_warning(
+    client,
+    monkeypatch,
+    caplog
+):
+    client.post(
+        "/register",
+        json={
+            "username": "pytest_layer4",
+            "password": "TestPassword123!"
+        }
+    )
+
+    monkeypatch.setitem(
+        client.application.config,
+        "RATE_LIMIT_ENABLED",
+        True
+    )
+
+    mock_login_protection(
+        monkeypatch,
+        initial_global_count=99
+    )
+
+    with caplog.at_level("WARNING"):
+        response = client.post(
+            "/login",
+            json={
+                "username": "pytest_layer4",
+                "password": "WrongPassword123!"
+            }
+        )
+
+    assert response.status_code == 401
+
+    assert any(
+        "High volume of failed login attempts" in record.message
+        for record in caplog.records
     )

@@ -8,6 +8,20 @@ from werkzeug.security import check_password_hash, generate_password_hash
 
 from rate_limiting.limiter import check_rate_limit
 
+from rate_limiting.login_protection import (
+    check_login_failures,
+    record_login_failure,
+    clear_login_failures,
+    mark_known_ip,
+    is_known_ip,
+    record_login_monitoring
+)
+
+from rate_limiting.policies import (
+    LOGIN_FAILURE_POLICIES,
+    LOGIN_MONITORING_POLICY
+)
+
 
 # Verify JWT token
 def verify_token(app):
@@ -70,7 +84,6 @@ def register_auth(app, db, User):
     @auth_bp.post("/register")
     def register():
 
-        # Rate limiting for user registration
         if app.config.get("RATE_LIMIT_ENABLED", True):
 
             client_ip = request.remote_addr or "unknown"
@@ -107,7 +120,6 @@ def register_auth(app, db, User):
 
                 return response, 429
 
-        # Validate request body
         data = request.get_json()
 
         if not isinstance(data, dict):
@@ -140,7 +152,6 @@ def register_auth(app, db, User):
         username = data["username"]
         password = data["password"]
 
-        # Check existing user
         existing_user = User.query.filter_by(
             username=username
         ).first()
@@ -150,7 +161,6 @@ def register_auth(app, db, User):
                 "error": "Username already exists"
             }), 409
 
-        # Hash password
         password_hash = generate_password_hash(password)
 
         user = User(
@@ -169,10 +179,14 @@ def register_auth(app, db, User):
     @auth_bp.post("/login")
     def login():
 
-        # IP-based rate limiting
-        if app.config.get("RATE_LIMIT_ENABLED", True):
+        rate_limit_enabled = app.config.get(
+            "RATE_LIMIT_ENABLED", True
+        )
 
-            client_ip = request.remote_addr or "unknown"
+        client_ip = request.remote_addr or "unknown"
+
+        # Layer 1: IP-based rate limiting
+        if rate_limit_enabled:
 
             try:
                 result = check_rate_limit(
@@ -206,7 +220,7 @@ def register_auth(app, db, User):
 
                 return response, 429
 
-        # Validate request body
+        # Validate request
         data = request.get_json()
 
         if not isinstance(data, dict):
@@ -214,17 +228,13 @@ def register_auth(app, db, User):
                 "error": "Request body must be a JSON object"
             }), 400
 
-        if "username" not in data:
-            return jsonify({
-                "error": "Username is required"
-            }), 400
-
         if (
-            not isinstance(data["username"], str)
+            "username" not in data
+            or not isinstance(data["username"], str)
             or not data["username"].strip()
         ):
             return jsonify({
-                "error": "Username must be a non-empty string"
+                "error": "Username is required"
             }), 400
 
         if (
@@ -239,51 +249,141 @@ def register_auth(app, db, User):
         username = data["username"]
         password = data["password"]
 
-        # Account-based rate limiting
-        if app.config.get("RATE_LIMIT_ENABLED", True):
+        normalized_username = username.strip().casefold()
 
-            account_identity = username.strip().casefold()
+        account_ip_identity = (
+            f"{normalized_username}:{client_ip}"
+        )
+
+        failure_policy = LOGIN_FAILURE_POLICIES["account_ip"]
+        account_policy = LOGIN_FAILURE_POLICIES["account"]
+
+        known_ip_ttl_ms = LOGIN_FAILURE_POLICIES[
+            "known_ip_ttl_ms"
+        ]
+
+        # Layer 2 and Layer 3 checks
+        if rate_limit_enabled:
 
             try:
-                account_result = check_rate_limit(
-                    policy_name="login_account",
-                    identity=account_identity
+                # Layer 2: Account + IP failure check
+                failure_result = check_login_failures(
+                    scope="account_ip",
+                    identity=account_ip_identity,
+                    window_ms=failure_policy["window_ms"],
+                    limit=failure_policy["limit"]
                 )
+
+                if failure_result["blocked"]:
+
+                    retry_after = max(
+                        1,
+                        math.ceil(
+                            failure_result["retry_after_ms"] / 1000
+                        )
+                    )
+
+                    response = jsonify({
+                        "error": "Too many failed login attempts",
+                        "retry_after": retry_after
+                    })
+
+                    response.headers["Retry-After"] = str(retry_after)
+
+                    return response, 429
+
+                # Layer 3: Account-wide failure check
+                account_result = check_login_failures(
+                    scope="account",
+                    identity=normalized_username,
+                    window_ms=account_policy["window_ms"],
+                    limit=account_policy["limit"]
+                )
+
+                if account_result["blocked"]:
+
+                    known = is_known_ip(
+                        normalized_username,
+                        client_ip,
+                        known_ip_ttl_ms
+                    )
+
+                    if not known:
+
+                        retry_after = max(
+                            1,
+                            math.ceil(
+                                account_result["retry_after_ms"] / 1000
+                            )
+                        )
+
+                        response = jsonify({
+                            "error": "Too many failed login attempts",
+                            "retry_after": retry_after
+                        })
+
+                        response.headers["Retry-After"] = str(retry_after)
+
+                        return response, 429
 
             except RedisError:
                 app.logger.exception(
-                    "Redis rate limiter unavailable during account login check"
+                    "Login failure protection unavailable"
                 )
 
                 return jsonify({
                     "error": "Rate limiter temporarily unavailable"
                 }), 503
 
-            if not account_result["allowed"]:
+        # Record failed login attempts
+        def record_failed_login():
 
-                retry_after = max(
-                    1,
-                    math.ceil(
-                        account_result["retry_after_ms"] / 1000
-                    )
+            # Record account + IP failure
+            record_login_failure(
+                scope="account_ip",
+                identity=account_ip_identity,
+                window_ms=failure_policy["window_ms"],
+                limit=failure_policy["limit"]
+            )
+
+            # Record account-wide and global failures
+            monitoring_result = record_login_monitoring(
+                account_identity=normalized_username,
+                account_window_ms=account_policy["window_ms"],
+                global_window_ms=LOGIN_MONITORING_POLICY["global_window_ms"]
+            )
+
+            # Generate warning when global threshold is reached
+            if (
+                monitoring_result["global_count"]
+                == LOGIN_MONITORING_POLICY["global_threshold"]
+            ):
+                app.logger.warning(
+                    "High volume of failed login attempts: %s in the last 5 minutes",
+                    monitoring_result["global_count"]
                 )
-
-                response = jsonify({
-                    "error": "rate_limit_exceeded",
-                    "message": "Too many login attempts for this account. Try again later.",
-                    "retry_after": retry_after
-                })
-
-                response.headers["Retry-After"] = str(retry_after)
-
-                return response, 429
 
         # Find user
         user = User.query.filter_by(
             username=username
         ).first()
 
+        # Handle unknown username
         if not user:
+
+            if rate_limit_enabled:
+                try:
+                    record_failed_login()
+
+                except RedisError:
+                    app.logger.exception(
+                        "Failed to record login failure"
+                    )
+
+                    return jsonify({
+                        "error": "Rate limiter temporarily unavailable"
+                    }), 503
+
             return jsonify({
                 "error": "Invalid username or password"
             }), 401
@@ -293,9 +393,49 @@ def register_auth(app, db, User):
             user.password_hash,
             password
         ):
+
+            if rate_limit_enabled:
+                try:
+                    record_failed_login()
+
+                except RedisError:
+                    app.logger.exception(
+                        "Failed to record login failure"
+                    )
+
+                    return jsonify({
+                        "error": "Rate limiter temporarily unavailable"
+                    }), 503
+
             return jsonify({
                 "error": "Invalid username or password"
             }), 401
+
+        # Successful login
+        if rate_limit_enabled:
+
+            try:
+                # Clear account + IP failures
+                clear_login_failures(
+                    scope="account_ip",
+                    identity=account_ip_identity
+                )
+
+                # Remember successful login IP
+                mark_known_ip(
+                    account_identity=normalized_username,
+                    ip_address=client_ip,
+                    ttl_ms=known_ip_ttl_ms
+                )
+
+            except RedisError:
+                app.logger.exception(
+                    "Failed to update login protection state"
+                )
+
+                return jsonify({
+                    "error": "Rate limiter temporarily unavailable"
+                }), 503
 
         # Generate JWT
         payload = {

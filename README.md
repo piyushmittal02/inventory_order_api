@@ -557,6 +557,59 @@ This project provides practical experience with:
 - Failure handling and service recovery.
 - Automated testing with Pytest.
 
+### Four-Layer Login Protection
+
+The login endpoint uses four layers of protection.
+
+**Layer 1: IP-Based Rate Limiting**
+
+Limits all login requests from a single IP address.
+
+- Capacity: 5 requests.
+- Refill period: 60 seconds.
+- Algorithm: Redis Token Bucket.
+
+**Layer 2: Account + IP Failure Tracking**
+
+Tracks incorrect password attempts for each username and IP combination.
+
+- Maximum: 5 failures.
+- Time window: 15 minutes.
+- Only failed authentication attempts are counted.
+- Different IP addresses have independent failure counters.
+
+**Layer 3: Account-Wide Failure Tracking**
+
+Tracks failed login attempts across all IP addresses for an account.
+
+- Maximum: 20 failures.
+- Time window: 1 hour.
+- Known IP addresses can continue attempting authentication.
+- Unknown IP addresses are temporarily blocked after the threshold is reached.
+
+An IP becomes known after a successful login and remains recorded for approximately 30 days.
+
+**Layer 4: Global Login Monitoring**
+
+Monitors failed login attempts across the application.
+
+- Monitoring window: 5 minutes.
+- Warning threshold: 100 failures.
+- Generates an application log warning when the threshold is reached.
+- Does not automatically block all users.
+
+### Design Decisions and Limitations
+
+- Redis stores login failure counters and known IP information.
+- Redis Lua scripts perform failure-counter updates atomically.
+- IP addresses and account identifiers are hashed before being used in Redis keys.
+- Account-based failure tracking avoids globally locking an account because of attempts from an unknown IP.
+- Known IP recognition depends on a previous successful login from that IP.
+- Users changing networks may be treated as unknown IPs.
+- The IP-based limiter depends on correctly identifying the client IP. Reverse-proxy deployments require trusted proxy configuration.
+- Redis availability is required for protected authentication operations. Redis failures result in HTTP 503 responses.
+- Global monitoring generates warnings but does not currently provide automated alerting or incident response.
+
 ## Repository
 
 GitHub:

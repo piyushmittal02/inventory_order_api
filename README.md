@@ -610,6 +610,20 @@ Monitors failed login attempts across the application.
 - Redis availability is required for protected authentication operations. Redis failures result in HTTP 503 responses.
 - Global monitoring generates warnings but does not currently provide automated alerting or incident response.
 
+### Concurrent Login Attempts
+
+Login failure checking and failure recording currently happen in separate Redis operations.
+
+Multiple simultaneous login requests may pass the failure check before earlier failures are recorded. This can temporarily exceed the configured failure limit.
+
+The IP-based Token Bucket provides an additional request limit, but it does not completely eliminate this race condition.
+
+A future improvement is to combine the check-and-record operations into a single atomic Redis Lua script.
+### Shared IP and Login Restrictions
+
+- Layer 1 counts all login requests, including successful logins. Users sharing an office, college, or campus network may collectively reach the IP rate limit.
+- Layer 2 blocks an account + IP combination after five failed attempts within 15 minutes. Even a subsequent correct password from that same IP will be rejected until the failure window expires.
+- These restrictions are intentional trade-offs between security and usability.
 ## Repository
 
 GitHub:

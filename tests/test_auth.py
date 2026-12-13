@@ -1,4 +1,5 @@
 from redis.exceptions import RedisError
+from werkzeug.security import check_password_hash as real_check_password_hash
 
 def test_register_user_returns_201(client):
     response = client.post(
@@ -440,6 +441,13 @@ def test_login_account_rate_limit_allows_request(client, monkeypatch):
         "routes.auth_routes.clear_login_failures",
         fake_clear_login_failures
     )
+    def fake_mark_known_ip(account_identity, ip_address, ttl_ms):
+      return True
+
+    monkeypatch.setattr(
+    "routes.auth_routes.mark_known_ip",
+    fake_mark_known_ip
+    )
 
     response = client.post(
         "/login",
@@ -448,6 +456,7 @@ def test_login_account_rate_limit_allows_request(client, monkeypatch):
             "password": "TestPassword123!"
         }
     )
+    
 
     assert response.status_code == 200
 
@@ -775,3 +784,54 @@ def test_global_monitoring_logs_warning(
         "High volume of failed login attempts" in record.message
         for record in caplog.records
     )
+    
+def test_login_uses_password_hash_check_for_unknown_user(
+    client,
+    monkeypatch
+):
+    # Register an existing user
+    client.post(
+        "/register",
+        json={
+            "username": "timing_test_user",
+            "password": "TestPassword123!"
+        }
+    )
+
+    calls = []
+
+    def spy_check_password_hash(password_hash, password):
+        calls.append(password_hash)
+
+        return real_check_password_hash(
+            password_hash,
+            password
+        )
+
+    monkeypatch.setattr(
+        "routes.auth_routes.check_password_hash",
+        spy_check_password_hash
+    )
+
+    # Existing username
+    client.post(
+        "/login",
+        json={
+            "username": "timing_test_user",
+            "password": "WrongPassword123!"
+        }
+    )
+
+    # Non-existing username
+    response = client.post(
+        "/login",
+        json={
+            "username": "unknown_timing_user",
+            "password": "WrongPassword123!"
+        }
+    )
+
+    assert response.status_code == 401
+
+    # Both requests must perform password verification
+    assert len(calls) == 2

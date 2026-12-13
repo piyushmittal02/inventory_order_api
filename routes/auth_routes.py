@@ -64,6 +64,10 @@ def verify_token(app):
 def register_auth(app, db, User):
 
     auth_bp = Blueprint("auth", __name__)
+     # Generate dummy password hash once
+    dummy_password_hash = generate_password_hash(
+     "dummy-password-for-timing-protection"
+    )
 
     # Test JWT token
     @auth_bp.get("/test-token")
@@ -383,6 +387,11 @@ def register_auth(app, db, User):
                     return jsonify({
                         "error": "Rate limiter temporarily unavailable"
                     }), 503
+                    
+            check_password_hash(
+            dummy_password_hash,
+              password
+          )
 
             return jsonify({
                 "error": "Invalid username or password"
